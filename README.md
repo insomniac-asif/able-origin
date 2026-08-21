@@ -2,6 +2,8 @@
 
 A 29.9M-parameter language model built from a blank file — architecture, tokenizer, and weights all original. Trained in 9 hours on one gaming GPU.
 
+**[Try it live](https://huggingface.co/spaces/ibteka/able-origin)** · **[Download the weights](https://github.com/insomniac-asif/able-origin/releases/tag/v1.0)** · **[Read how it was built](https://absentbornlabs.org/writing/model-from-scratch/)**
+
 ![params](https://img.shields.io/badge/params-29.9M-DC143C)
 ![tokens](https://img.shields.io/badge/training_tokens-2.0B-DC143C)
 ![val loss](https://img.shields.io/badge/val_loss-1.341-DC143C)
@@ -58,7 +60,23 @@ python prepare_data.py            # trains the BPE tokenizer, encodes the corpus
 python train.py --max-hours 9     # resume-safe; checkpoints every 500 steps
 ```
 
-Data prep takes roughly an hour (tokenizer training plus encoding 458M tokens). Training ran 9.0 hours on a 3070 Ti at 64–87k tok/s; slower cards scale proportionally. Checkpoints are written locally — a weights release is planned but not yet published.
+Data prep takes roughly an hour (tokenizer training plus encoding 458M tokens). Training ran 9.0 hours on a 3070 Ti at 64–87k tok/s; slower cards scale proportionally.
+
+## Run the trained weights
+
+The [v1.0 release](https://github.com/insomniac-asif/able-origin/releases/tag/v1.0) carries `able-origin-fp16.pt` (68MB): the state dict in fp16 plus the config, step, and validation loss. Cast back to float32 on load — at a fixed seed it generates identically to the fp32 checkpoint.
+
+```python
+import torch
+from model import AbleOrigin, OriginConfig
+
+ckpt = torch.load("able-origin-fp16.pt", map_location="cpu")
+model = AbleOrigin(OriginConfig(**ckpt["cfg"]))
+model.load_state_dict({k: v.float() for k, v in ckpt["model"].items()})
+model.eval()
+```
+
+The tokenizer lives in `tokenizer/` (`vocab.json` + `merges.txt`); load it with `ByteLevelBPETokenizer`. It runs at roughly 48 tokens/second on a plain CPU, so no GPU is needed to try it.
 
 ## Results
 
