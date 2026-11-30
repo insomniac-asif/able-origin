@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "evidence_level": "SOURCE_ONLY",
+  "verification_scope": {
+    "source": "PINNED_BYTES_AND_STATIC_METADATA",
+    "tokenizer": "VOCAB_AND_MERGE_STRUCTURE_ONLY",
+    "external_artifacts": {"presence": "CHECKED", "contents": "NOT_CHECKED", "provenance": "UNKNOWN"},
+    "historical_training": "UNVERIFIED",
+    "numerical_replay": "NOT_RUN"
+  },
+  "source": {
+    "repository": "https://github.com/insomniac-asif/able-origin",
+    "commit": "d9b75bc5d7871717b8ced9309fe52fe79afdbd53",
+    "files": [
+      {"origin": "model.py", "destination": "model.py", "origin_sha256": "87cfd5f1b447b502637775e352259305b3ebd49c64f20ff448aa198196f2279f", "destination_sha256": "87cfd5f1b447b502637775e352259305b3ebd49c64f20ff448aa198196f2279f"},
+      {"origin": "prepare_data.py", "destination": "prepare_data.py", "origin_sha256": "265bb4d02bb2d58148740b24964325822754ed420460b6acc9146e876d65674e", "destination_sha256": "265bb4d02bb2d58148740b24964325822754ed420460b6acc9146e876d65674e"},
+      {"origin": "train.py", "destination": "train.py", "origin_sha256": "b4cebe2ee226ff6f2abca48577100eef791365c32dba9f123a635801648a3b1b", "destination_sha256": "b4cebe2ee226ff6f2abca48577100eef791365c32dba9f123a635801648a3b1b"},
+      {"origin": "README.md", "destination": "README.md", "origin_sha256": "cebceafcbb01c093453f848da0e371807f54f4b775b8ab09098ed6397eee8181", "destination_sha256": "cebceafcbb01c093453f848da0e371807f54f4b775b8ab09098ed6397eee8181"},
+      {"origin": "tokenizer/vocab.json", "destination": "tokenizer/vocab.json", "origin_sha256": "5cc82871c38ed4cbb432539cb033253e44a56dfe6d4144854ef686197b1139dd", "destination_sha256": "5cc82871c38ed4cbb432539cb033253e44a56dfe6d4144854ef686197b1139dd"},
+      {"origin": "tokenizer/merges.txt", "destination": "tokenizer/merges.txt", "origin_sha256": "66784beb1516ba63b77c502c8902c69cdc5683fda966f822bbd291c0be977c3d", "destination_sha256": "66784beb1516ba63b77c502c8902c69cdc5683fda966f822bbd291c0be977c3d"}
+    ]
+  },
+  "architecture": {
+    "type": "decoder-only causal transformer",
+    "features": ["RMSNorm pre-norm", "RoPE", "SwiGLU", "tied input/output embeddings", "bias-free linear layers"],
+    "config": {"vocab_size": 8192, "n_layer": 8, "n_head": 8, "d_model": 512, "d_ff": 1408, "max_seq": 512, "dropout": 0.0, "rope_base": 10000.0},
+    "unique_parameters": 29893120
+  },
+  "tokenizer": {
+    "algorithm": "ByteLevelBPETokenizer",
+    "vocab_size": 8192,
+    "merge_count": 7935,
+    "end_token_id": 0,
+    "training_source": "data/TinyStories-train.txt",
+    "training_revision": "UNKNOWN",
+    "library_version": "UNKNOWN",
+    "min_frequency": 2
+  },
+  "data": {
+    "name": "TinyStories",
+    "reported_reference": "https://arxiv.org/abs/2305.07759",
+    "revision": "UNKNOWN",
+    "license": {"verified": "UNKNOWN", "evidence": "The source names TinyStories but includes neither dataset bytes, a pinned dataset revision, nor dataset license terms."},
+    "split": {"train": "data/TinyStories-train.txt", "validation": "data/TinyStories-valid.txt", "method": "predefined files; no resplit in code", "overlap_checked": "UNKNOWN"},
+    "encoding": {"dtype": "uint16-native-endian", "story_delimiter": "<|endoftext|>", "appended_token": "<|end|>"}
+  },
+  "licenses": {
+    "code": {"reported": "Apache-2.0", "verified": "UNKNOWN", "evidence": "README badge only; no LICENSE file in the pinned tree."},
+    "tokenizer": {"verified": "UNKNOWN", "evidence": "No separate tokenizer license or training-data license evidence in this tree."},
+    "checkpoint": {"verified": "UNKNOWN", "evidence": "Release reference only; no checkpoint or checkpoint license inspected."}
+  },
+  "checkpoint": {
+    "reported_initialization": "random",
+    "reported_release": "https://github.com/insomniac-asif/able-origin/releases/tag/v1.0",
+    "sha256": "UNKNOWN",
+    "training_seed": "UNKNOWN",
+    "environment": "UNKNOWN",
+    "dataset_revision": "UNKNOWN",
+    "rng_state": "UNKNOWN"
+  },
+  "artifacts": {
+    "data/TinyStories-train.txt": {"status": "UNKNOWN", "sha256": "UNKNOWN"},
+    "data/TinyStories-valid.txt": {"status": "UNKNOWN", "sha256": "UNKNOWN"},
+    "data/train.bin": {"status": "UNKNOWN", "sha256": "UNKNOWN"},
+    "data/val.bin": {"status": "UNKNOWN", "sha256": "UNKNOWN"},
+    "checkpoints/latest.pt": {"status": "UNKNOWN", "sha256": "UNKNOWN"},
+    "checkpoints/best.pt": {"status": "UNKNOWN", "sha256": "UNKNOWN"},
+    "able-origin-fp16.pt": {"status": "UNKNOWN", "sha256": "UNKNOWN"}
+  },
+  "replay": {
+    "status": "BLOCKED",
+    "seed": 1337,
+    "historical_seed": "UNKNOWN",
+    "dependency_lock": "UNKNOWN",
+    "implementation": "NOT_IMPLEMENTED",
+    "contract": "REPRODUCIBILITY.md#fixed-seed-replay-contract",
+    "blockers": ["Missing dataset revision, license evidence and raw/encoded artifact hashes", "Missing checkpoint bytes and complete RNG/run state", "Missing dependency and hardware/kernel environment lock", "Existing trainer has no seeded deterministic replay mode"]
+  }
+}
