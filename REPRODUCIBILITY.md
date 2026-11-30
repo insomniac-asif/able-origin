@@ -30,9 +30,15 @@ These exits describe capsule validation and cannot certify a training run.
 The manifest and CLI report include an enforced `verification_scope`: source
 bytes/static metadata and tokenizer structure are checked; external artifact
 contents are `NOT_CHECKED`, provenance is `UNKNOWN`, historical training is
-`UNVERIFIED`, and numerical replay is `NOT_RUN`. Artifact records accept only
-the declared `status` and `sha256` fields, both `UNKNOWN`; additional claims such
-as `content_verified` or `provenance: VERIFIED` are rejected.
+`UNVERIFIED`, and numerical replay is `NOT_RUN`. Every manifest object has an
+explicit, closed set of required fields, including the top level, source-map
+entries, architecture/config, tokenizer, data/license/split/encoding, licenses,
+checkpoint, artifacts, verification scope, and replay. Missing or additional
+fields are rejected. Artifact records accept only `status` and `sha256`, both
+`UNKNOWN`. Added claims such as `content_verified: true` or `owner_accepted: true`
+are rejected anywhere in the manifest. License evidence must be nonempty text;
+replay blockers must be a nonempty list of nonempty text, so these fields cannot
+carry nested claim objects.
 
 Machine-readable lineage is in [tokenizer/capsule.json](tokenizer/capsule.json);
 [tokenizer/capsule.py](tokenizer/capsule.py) implements the checks. Source-map
@@ -190,14 +196,18 @@ steps is executed by the offline capsule or enabled by setting a manifest value.
 
 ## Review and rollback
 
-This candidate changes only this document, the manifest, its validator, and
-[offline tests](tests/test_capsule.py). Training/preparation/model code and the
-retained tokenizer bytes are unchanged. Required review input is the exact
-four-file candidate digest plus the pinned six-file source map and measured
-test/CLI exits. This capsule revision rejects coordinated source/manifest drift
-and unsupported artifact verification fields, and adds an independent local Git
-blob comparison. It supplies no missing dataset, checkpoint, license or runtime
-evidence. Independent review and any future release remain separate;
+This revision changes only this document, the validator, and
+[offline tests](tests/test_capsule.py). The retained manifest,
+training/preparation/model code, and tokenizer bytes are unchanged. Required
+review input is the exact three-file diff and file digests plus the retained
+manifest digest, pinned six-file source map, and measured test/CLI exits. This
+revision rejects unknown fields in every manifest object and nested claim
+objects in evidence text or replay blockers. Regression checks add verification
+and acceptance claims to each of the manifest's 31 objects (62 refusal cases),
+plus three nested-claim cases. The existing independent local Git blob and
+coordinated source/manifest drift checks remain in place. It supplies no missing
+dataset, checkpoint, license or runtime evidence. Independent review by a
+different lane and any future release remain separate;
 source validation is not installed, deployed, served, or owner-accepted proof.
 Rollback is to abandon the isolated candidate branch; preserve shared files.
 
@@ -211,12 +221,11 @@ validate the historical training behavior.
 
 | Command/control | Measured result |
 |---|---|
-| Baseline: `python3 -B -m unittest discover -s tests -p test_capsule.py` | Exit 0; 17 tests, 0 failures/errors, 0.484 seconds |
-| Old validator with new regression controls: same unittest command | Exit 1; 20 tests, eight expected failures, 0.794 seconds: one coordinated source/manifest drift and seven unsupported artifact-claim cases were accepted |
-| Patched validator: same unittest command | Exit 0; 21 tests, 0 failures/errors, 0.717 seconds; includes six independent Git blob comparisons and refusal to open external artifacts despite reported presence |
+| Baseline at `ec14e4282c98112dddbb6d3f678f5ac11efc5c26`: `python3 -B -m unittest discover -s tests -p test_capsule.py` | Exit 0; 21 tests, 0 failures/errors, 0.908 seconds |
+| Old validator with new regression controls: same unittest command | Exit 1; 23 tests, 41 expected subtest failures, 1.666 seconds: 38 added verification/acceptance fields and three nested claim objects were accepted |
+| Patched validator: same unittest command | Exit 0; 23 tests, 0 failures/errors, 1.316 seconds; includes 62 added-field and three nested-claim refusal cases, six independent Git blob comparisons, and refusal to open external artifacts despite reported presence |
 | `python3 -B tokenizer/capsule.py` | Exit 0; six pinned sources, 8,192 vocabulary entries, 7,935 merges; all seven artifacts ABSENT/UNKNOWN; explicit verification scope reported |
 | `python3 -B tokenizer/capsule.py --require-replay` | Exit 2; source valid; replay BLOCKED |
-| `git --no-lazy-fetch --no-replace-objects cat-file blob 0000000000000000000000000000000000000000:model.py` | Exit 128; unavailable source object refused |
 | Standard-library AST/local-link check | Exit 0; five Python files parsed without execution, eight local links and the replay-contract anchor resolve |
 
 No dependency installation, dataset retrieval, checkpoint load, training,

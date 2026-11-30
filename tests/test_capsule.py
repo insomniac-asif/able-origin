@@ -18,6 +18,17 @@ capsule = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(capsule)
 
 
+def object_paths(value, path=()):
+    """Visit every manifest object, including records inside arrays."""
+    if isinstance(value, dict):
+        yield path
+        for key, child in value.items():
+            yield from object_paths(child, path + (key,))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from object_paths(child, path + (index,))
+
+
 class CapsuleTests(unittest.TestCase):
     def setUp(self):
         self.manifest = capsule.load_json(ROOT / "tokenizer/capsule.json")
@@ -103,6 +114,33 @@ class CapsuleTests(unittest.TestCase):
                 manifest = copy.deepcopy(self.manifest)
                 del manifest[section][field]
                 with self.assertRaisesRegex(ValueError, "lineage field"):
+                    capsule.validate_manifest(manifest)
+
+    def test_every_manifest_object_refuses_unknown_verification_and_acceptance_fields(self):
+        for path in object_paths(self.manifest):
+            for field in ("content_verified", "owner_accepted"):
+                with self.subTest(path=path, field=field):
+                    manifest = copy.deepcopy(self.manifest)
+                    target = manifest
+                    for part in path:
+                        target = target[part]
+                    target[field] = True
+                    with self.assertRaises(ValueError):
+                        capsule.validate_manifest(manifest)
+
+    def test_free_text_lineage_cannot_contain_nested_claim_objects(self):
+        for path, value in (
+            (("data", "license", "evidence"), {"content_verified": True}),
+            (("replay", "blockers"), {"owner_accepted": True}),
+            (("replay", "blockers"), [{"owner_accepted": True}]),
+        ):
+            with self.subTest(path=path, value=value):
+                manifest = copy.deepcopy(self.manifest)
+                target = manifest
+                for part in path[:-1]:
+                    target = target[part]
+                target[path[-1]] = value
+                with self.assertRaises(ValueError):
                     capsule.validate_manifest(manifest)
 
     def test_source_map_refuses_omission_path_escape_and_changed_digest(self):
@@ -199,7 +237,7 @@ class CapsuleTests(unittest.TestCase):
 
     def test_missing_artifact_entry_is_rejected(self):
         del self.manifest["artifacts"]["data/train.bin"]
-        with self.assertRaisesRegex(ValueError, "incomplete artifact"):
+        with self.assertRaisesRegex(ValueError, "artifact lineage fields"):
             capsule.validate_manifest(self.manifest)
 
     def test_artifact_records_cannot_smuggle_verification_claims(self):

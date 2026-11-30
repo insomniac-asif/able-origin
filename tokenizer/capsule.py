@@ -38,6 +38,12 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def require_fields(value, fields, context):
+    """Every lineage object has a closed set of required fields."""
+    require(isinstance(value, dict), f"invalid {context} lineage object")
+    require(set(value) == set(fields), f"missing or unsupported {context} lineage fields")
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -82,15 +88,27 @@ def validate_tokenizer(vocab, merge_text, expected_size, end_id):
 def validate_manifest(manifest, root=ROOT):
     """Check pinned code/tokenizer bytes and refuse invented artifact lineage."""
     try:
+        require_fields(manifest, ("schema_version", "evidence_level", "verification_scope", "source",
+                                 "architecture", "tokenizer", "data", "licenses", "checkpoint",
+                                 "artifacts", "replay"), "capsule")
         require(type(manifest["schema_version"]) is int and manifest["schema_version"] == 1,
                 "unsupported capsule schema")
         require(manifest["evidence_level"] == "SOURCE_ONLY", "unsupported evidence level")
+        scope = manifest["verification_scope"]
+        require_fields(scope, ("source", "tokenizer", "external_artifacts", "historical_training",
+                               "numerical_replay"), "verification scope")
+        require_fields(scope["external_artifacts"], ("presence", "contents", "provenance"),
+                       "external artifact verification scope")
         require(manifest["verification_scope"] == VERIFICATION_SCOPE, "unexpected verification scope")
         source = manifest["source"]
+        require_fields(source, ("repository", "commit", "files"), "source")
         require(source["repository"] == "https://github.com/insomniac-asif/able-origin", "unexpected source")
         require(source["commit"] == "d9b75bc5d7871717b8ced9309fe52fe79afdbd53", "unexpected source revision")
         entries = source["files"]
-        require(len(entries) == len(SOURCE_PATHS), "incomplete source map")
+        require(isinstance(entries, list) and len(entries) == len(SOURCE_PATHS), "incomplete source map")
+        for entry in entries:
+            require_fields(entry, ("origin", "destination", "origin_sha256", "destination_sha256"),
+                           "source map entry")
         require({e["destination"] for e in entries} == set(SOURCE_PATHS), "unexpected source map paths")
         for entry in entries:
             path = entry["destination"]
@@ -102,6 +120,9 @@ def validate_manifest(manifest, root=ROOT):
                     f"source digest mismatch: {path}")
 
         architecture = manifest["architecture"]
+        require_fields(architecture, ("type", "features", "config", "unique_parameters"), "architecture")
+        require_fields(architecture["config"], ("vocab_size", "n_layer", "n_head", "d_model", "d_ff",
+                                                "max_seq", "dropout", "rope_base"), "architecture config")
         require(architecture["type"] == "decoder-only causal transformer", "unexpected architecture type")
         require(architecture["features"] == ["RMSNorm pre-norm", "RoPE", "SwiGLU",
                 "tied input/output embeddings", "bias-free linear layers"], "unexpected architecture features")
@@ -117,6 +138,9 @@ def validate_manifest(manifest, root=ROOT):
         require(architecture["unique_parameters"] == count, "parameter count mismatch")
 
         tokenizer = manifest["tokenizer"]
+        require_fields(tokenizer, ("algorithm", "vocab_size", "merge_count", "end_token_id",
+                                   "training_source", "training_revision", "library_version",
+                                   "min_frequency"), "tokenizer")
         require(tokenizer["algorithm"] == "ByteLevelBPETokenizer", "unexpected tokenizer algorithm")
         require(tokenizer["training_source"] == "data/TinyStories-train.txt", "unexpected tokenizer training split")
         require(tokenizer["training_revision"] == tokenizer["library_version"] == UNKNOWN,
@@ -132,10 +156,16 @@ def validate_manifest(manifest, root=ROOT):
         require(merges == tokenizer["merge_count"], "merge count mismatch")
 
         data = manifest["data"]
+        require_fields(data, ("name", "reported_reference", "revision", "license", "split", "encoding"),
+                       "data")
+        require_fields(data["license"], ("verified", "evidence"), "dataset license")
+        require_fields(data["split"], ("train", "validation", "method", "overlap_checked"), "data split")
+        require_fields(data["encoding"], ("dtype", "story_delimiter", "appended_token"), "data encoding")
         require(data["name"] == "TinyStories", "unexpected dataset")
         require(data["reported_reference"] == "https://arxiv.org/abs/2305.07759", "missing dataset reference")
         require(data["revision"] == data["license"]["verified"] == UNKNOWN, "dataset revision/license is unknown")
-        require(bool(data["license"]["evidence"]), "missing dataset license evidence")
+        require(isinstance(data["license"]["evidence"], str) and bool(data["license"]["evidence"].strip()),
+                "missing or invalid dataset license evidence")
         require(data["split"]["train"] == ARTIFACT_PATHS[0] and
                 data["split"]["validation"] == ARTIFACT_PATHS[1], "unexpected split paths")
         require(data["split"]["method"] == "predefined files; no resplit in code", "unexpected split method")
@@ -145,6 +175,10 @@ def validate_manifest(manifest, root=ROOT):
                 data["encoding"]["appended_token"] == "<|end|>", "unexpected data encoding")
 
         licenses = manifest["licenses"]
+        require_fields(licenses, ("code", "tokenizer", "checkpoint"), "licenses")
+        require_fields(licenses["code"], ("reported", "verified", "evidence"), "code license")
+        require_fields(licenses["tokenizer"], ("verified", "evidence"), "tokenizer license")
+        require_fields(licenses["checkpoint"], ("verified", "evidence"), "checkpoint license")
         require(licenses["code"]["reported"] == "Apache-2.0", "missing reported code license")
         require(licenses["code"]["verified"] == licenses["tokenizer"]["verified"] ==
                 licenses["checkpoint"]["verified"] == UNKNOWN, "artifact licenses are unverified")
@@ -152,6 +186,8 @@ def validate_manifest(manifest, root=ROOT):
             require(isinstance(license_info["evidence"], str) and bool(license_info["evidence"].strip()),
                     "missing license evidence")
         checkpoint = manifest["checkpoint"]
+        require_fields(checkpoint, ("reported_initialization", "reported_release", "sha256", "training_seed",
+                                    "environment", "dataset_revision", "rng_state"), "checkpoint")
         require(checkpoint["reported_initialization"] == "random", "missing initialization lineage")
         for key in ("sha256", "training_seed", "environment", "dataset_revision", "rng_state"):
             require(checkpoint[key] == UNKNOWN, f"checkpoint {key} is unknown")
@@ -159,23 +195,27 @@ def validate_manifest(manifest, root=ROOT):
                 "https://github.com/insomniac-asif/able-origin/releases/tag/v1.0", "missing release reference")
 
         artifacts = manifest["artifacts"]
-        require(set(artifacts) == set(ARTIFACT_PATHS), "incomplete artifact lineage")
+        require_fields(artifacts, ARTIFACT_PATHS, "artifact")
         presence = {}
         for path, artifact in artifacts.items():
-            require(set(artifact) == {"status", "sha256"}, f"unsupported artifact lineage fields: {path}")
+            require_fields(artifact, ("status", "sha256"), "artifact")
             require(artifact["status"] == artifact["sha256"] == UNKNOWN,
                     f"artifact has no verified lineage: {path}")
             # Presence is not provenance. Never open, load, or deserialize these files.
             presence[path] = "PRESENT_UNVERIFIED" if (root / path).exists() else "ABSENT"
 
         replay = manifest["replay"]
+        require_fields(replay, ("status", "seed", "historical_seed", "dependency_lock", "implementation",
+                                "contract", "blockers"), "replay")
         require(type(replay["seed"]) is int and replay["seed"] == 1337, "unexpected prospective seed")
         require(replay["status"] == "BLOCKED" and replay["implementation"] == "NOT_IMPLEMENTED",
                 "training replay is not implemented or ready")
         require(replay["historical_seed"] == replay["dependency_lock"] == UNKNOWN,
                 "historical replay provenance is unknown")
         require(replay["contract"] == "REPRODUCIBILITY.md#fixed-seed-replay-contract", "missing replay contract")
-        require(bool(replay["blockers"]), "missing replay blockers")
+        require(isinstance(replay["blockers"], list) and bool(replay["blockers"]) and
+                all(isinstance(blocker, str) and bool(blocker.strip()) for blocker in replay["blockers"]),
+                "missing or invalid replay blockers")
         return {"evidence_level": "SOURCE_ONLY", "source_files": len(entries),
                 "verification_scope": manifest["verification_scope"],
                 "vocab_size": len(vocab), "merges": merges,
