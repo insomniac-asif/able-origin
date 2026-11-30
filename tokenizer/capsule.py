@@ -1,0 +1,183 @@
+"""Validate the source-only Origin capsule without importing the training stack."""
+import argparse
+import ast
+import hashlib
+import json
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE_PATHS = (
+    "model.py", "prepare_data.py", "train.py", "README.md",
+    "tokenizer/vocab.json", "tokenizer/merges.txt",
+)
+ARTIFACT_PATHS = (
+    "data/TinyStories-train.txt", "data/TinyStories-valid.txt",
+    "data/train.bin", "data/val.bin", "checkpoints/latest.pt",
+    "checkpoints/best.pt", "able-origin-fp16.pt",
+)
+UNKNOWN = "UNKNOWN"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def load_json(path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+
+
+def byte_alphabet():
+    """The 256 byte-to-Unicode symbols used by byte-level BPE."""
+    visible = set(range(33, 127)) | set(range(161, 173)) | set(range(174, 256))
+    return {chr(b) for b in visible} | {chr(256 + i) for i in range(256 - len(visible))}
+
+
+def validate_tokenizer(vocab, merge_text, expected_size, end_id):
+    require(isinstance(vocab, dict), "vocabulary must be an object")
+    require(len(vocab) == expected_size, "vocabulary size mismatch")
+    require(all(type(i) is int for i in vocab.values()), "token IDs must be integers")
+    require(set(vocab.values()) == set(range(expected_size)), "token IDs must be unique and contiguous")
+    require(vocab.get("<|end|>") == end_id, "end token ID mismatch")
+    known = byte_alphabet() | {"<|end|>"}
+    require(known <= vocab.keys(), "missing byte alphabet or end token")
+    lines = merge_text.splitlines()
+    require(lines and lines[0] == "#version: 0.2", "unsupported merge header")
+    for rank, line in enumerate(lines[1:]):
+        pair = line.split()
+        require(len(pair) == 2, f"invalid merge at rank {rank}")
+        left, right = pair
+        require(left in known and right in known, f"merge operand unavailable at rank {rank}")
+        token = left + right
+        require(token in vocab and token not in known, f"invalid merge product at rank {rank}")
+        require(vocab[token] == len(known), f"merge rank/ID mismatch at rank {rank}")
+        known.add(token)
+    require(known == vocab.keys(), "vocabulary contains tokens without merge lineage")
+    return len(lines) - 1
+
+
+def validate_manifest(manifest, root=ROOT):
+    """Check pinned code/tokenizer bytes and refuse invented artifact lineage."""
+    try:
+        require(type(manifest["schema_version"]) is int and manifest["schema_version"] == 1,
+                "unsupported capsule schema")
+        require(manifest["evidence_level"] == "SOURCE_ONLY", "unsupported evidence level")
+        source = manifest["source"]
+        require(source["repository"] == "https://github.com/insomniac-asif/able-origin", "unexpected source")
+        require(source["commit"] == "d9b75bc5d7871717b8ced9309fe52fe79afdbd53", "unexpected source revision")
+        entries = source["files"]
+        require(len(entries) == len(SOURCE_PATHS), "incomplete source map")
+        require({e["destination"] for e in entries} == set(SOURCE_PATHS), "unexpected source map paths")
+        for entry in entries:
+            path = entry["destination"]
+            require(entry["origin"] == path, "source map must preserve paths")
+            digest = hashlib.sha256((root / path).read_bytes()).hexdigest()
+            require(entry["origin_sha256"] == entry["destination_sha256"] == digest,
+                    f"source digest mismatch: {path}")
+
+        architecture = manifest["architecture"]
+        require(architecture["type"] == "decoder-only causal transformer", "unexpected architecture type")
+        require(architecture["features"] == ["RMSNorm pre-norm", "RoPE", "SwiGLU",
+                "tied input/output embeddings", "bias-free linear layers"], "unexpected architecture features")
+        tree = ast.parse((root / "model.py").read_text(encoding="utf-8"))
+        config = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "OriginConfig")
+        defaults = {node.target.id: ast.literal_eval(node.value) for node in config.body
+                    if isinstance(node, ast.AnnAssign)}
+        require(architecture["config"] == defaults, "architecture/config mismatch")
+        c = defaults
+        count = c["vocab_size"] * c["d_model"] + c["n_layer"] * (
+            4 * c["d_model"] ** 2 + 3 * c["d_model"] * c["d_ff"] + 2 * c["d_model"]
+        ) + c["d_model"]
+        require(architecture["unique_parameters"] == count, "parameter count mismatch")
+
+        tokenizer = manifest["tokenizer"]
+        require(tokenizer["algorithm"] == "ByteLevelBPETokenizer", "unexpected tokenizer algorithm")
+        require(tokenizer["training_source"] == "data/TinyStories-train.txt", "unexpected tokenizer training split")
+        require(tokenizer["training_revision"] == tokenizer["library_version"] == UNKNOWN,
+                "tokenizer training provenance is unknown")
+        require(tokenizer["vocab_size"] == c["vocab_size"], "model/tokenizer vocabulary mismatch")
+        require(type(tokenizer["end_token_id"]) is int and tokenizer["end_token_id"] == 0,
+                "unexpected end token ID")
+        require(tokenizer["min_frequency"] == 2, "unexpected tokenizer minimum frequency")
+        vocab = load_json(root / "tokenizer/vocab.json")
+        merges = validate_tokenizer(vocab,
+                                    (root / "tokenizer/merges.txt").read_text(encoding="utf-8"),
+                                    tokenizer["vocab_size"], tokenizer["end_token_id"])
+        require(merges == tokenizer["merge_count"], "merge count mismatch")
+
+        data = manifest["data"]
+        require(data["name"] == "TinyStories", "unexpected dataset")
+        require(data["reported_reference"] == "https://arxiv.org/abs/2305.07759", "missing dataset reference")
+        require(data["revision"] == data["license"]["verified"] == UNKNOWN, "dataset revision/license is unknown")
+        require(bool(data["license"]["evidence"]), "missing dataset license evidence")
+        require(data["split"]["train"] == ARTIFACT_PATHS[0] and
+                data["split"]["validation"] == ARTIFACT_PATHS[1], "unexpected split paths")
+        require(data["split"]["method"] == "predefined files; no resplit in code", "unexpected split method")
+        require(data["split"]["overlap_checked"] == UNKNOWN, "split overlap is unknown")
+        require(data["encoding"]["dtype"] == "uint16-native-endian" and
+                data["encoding"]["story_delimiter"] == "<|endoftext|>" and
+                data["encoding"]["appended_token"] == "<|end|>", "unexpected data encoding")
+
+        licenses = manifest["licenses"]
+        require(licenses["code"]["reported"] == "Apache-2.0", "missing reported code license")
+        require(licenses["code"]["verified"] == licenses["tokenizer"]["verified"] ==
+                licenses["checkpoint"]["verified"] == UNKNOWN, "artifact licenses are unverified")
+        for license_info in licenses.values():
+            require(isinstance(license_info["evidence"], str) and bool(license_info["evidence"].strip()),
+                    "missing license evidence")
+        checkpoint = manifest["checkpoint"]
+        require(checkpoint["reported_initialization"] == "random", "missing initialization lineage")
+        for key in ("sha256", "training_seed", "environment", "dataset_revision", "rng_state"):
+            require(checkpoint[key] == UNKNOWN, f"checkpoint {key} is unknown")
+        require(checkpoint["reported_release"] ==
+                "https://github.com/insomniac-asif/able-origin/releases/tag/v1.0", "missing release reference")
+
+        artifacts = manifest["artifacts"]
+        require(set(artifacts) == set(ARTIFACT_PATHS), "incomplete artifact lineage")
+        presence = {}
+        for path, artifact in artifacts.items():
+            require(artifact["status"] == artifact["sha256"] == UNKNOWN,
+                    f"artifact has no verified lineage: {path}")
+            # Presence is not provenance. Never open, load, or deserialize these files.
+            presence[path] = "PRESENT_UNVERIFIED" if (root / path).exists() else "ABSENT"
+
+        replay = manifest["replay"]
+        require(type(replay["seed"]) is int and replay["seed"] == 1337, "unexpected prospective seed")
+        require(replay["status"] == "BLOCKED" and replay["implementation"] == "NOT_IMPLEMENTED",
+                "training replay is not implemented or ready")
+        require(replay["historical_seed"] == replay["dependency_lock"] == UNKNOWN,
+                "historical replay provenance is unknown")
+        require(replay["contract"] == "REPRODUCIBILITY.md#fixed-seed-replay-contract", "missing replay contract")
+        require(bool(replay["blockers"]), "missing replay blockers")
+        return {"evidence_level": "SOURCE_ONLY", "source_files": len(entries),
+                "vocab_size": len(vocab), "merges": merges,
+                "artifacts": {p: {"status": UNKNOWN, "presence": state} for p, state in presence.items()},
+                "replay": "BLOCKED"}
+    except (KeyError, TypeError, AttributeError, StopIteration) as exc:
+        raise ValueError(f"missing or invalid lineage field: {exc}") from exc
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-replay", action="store_true", help="exit 2 while replay is blocked")
+    args = parser.parse_args(argv)
+    try:
+        report = validate_manifest(load_json(ROOT / "tokenizer/capsule.json"))
+    except (ValueError, OSError, SyntaxError) as exc:
+        print(json.dumps({"valid": False, "error": str(exc)}))
+        return 1
+    print(json.dumps({"valid": True, **report}, indent=2, sort_keys=True))
+    return 2 if args.require_replay else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
