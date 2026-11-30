@@ -1,6 +1,13 @@
 {
   "schema_version": 1,
   "evidence_level": "SOURCE_ONLY",
+  "verification_scope": {
+    "source": "PINNED_BYTES_AND_STATIC_METADATA",
+    "tokenizer": "VOCAB_AND_MERGE_STRUCTURE_ONLY",
+    "external_artifacts": {"presence": "CHECKED", "contents": "NOT_CHECKED", "provenance": "UNKNOWN"},
+    "historical_training": "UNVERIFIED",
+    "numerical_replay": "NOT_RUN"
+  },
   "source": {
     "repository": "https://github.com/insomniac-asif/able-origin",
     "commit": "d9b75bc5d7871717b8ced9309fe52fe79afdbd53",

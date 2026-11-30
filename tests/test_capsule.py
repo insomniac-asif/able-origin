@@ -1,10 +1,12 @@
 """Offline source/metadata controls; no model, corpus, or checkpoint execution."""
 import contextlib
 import copy
+import hashlib
 import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -35,6 +37,10 @@ class CapsuleTests(unittest.TestCase):
         self.assertEqual(len(report["artifacts"]), 7)
         for artifact in report["artifacts"].values():
             self.assertEqual(artifact, {"status": "UNKNOWN", "presence": "ABSENT"})
+        self.assertEqual(report["verification_scope"]["external_artifacts"],
+                         {"presence": "CHECKED", "contents": "NOT_CHECKED", "provenance": "UNKNOWN"})
+        self.assertEqual(report["verification_scope"]["historical_training"], "UNVERIFIED")
+        self.assertEqual(report["verification_scope"]["numerical_replay"], "NOT_RUN")
         self.assertFalse({"torch", "numpy", "tokenizers", "model", "train"} & (set(sys.modules) - before))
 
     def test_synthetic_tokenizer_has_ordered_lineage(self):
@@ -125,6 +131,37 @@ class CapsuleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "source digest mismatch: model.py"):
                 capsule.validate_manifest(self.manifest)
 
+    def test_coordinated_source_and_manifest_drift_is_rejected(self):
+        read_bytes = Path.read_bytes
+        changed = read_bytes(ROOT / "model.py") + b"\n"
+        digest = hashlib.sha256(changed).hexdigest()
+        entry = next(e for e in self.manifest["source"]["files"] if e["origin"] == "model.py")
+        entry["origin_sha256"] = entry["destination_sha256"] = digest
+
+        def drift(path):
+            return changed if path == ROOT / "model.py" else read_bytes(path)
+
+        with patch.object(Path, "read_bytes", drift):
+            with self.assertRaisesRegex(ValueError, "pinned source digest mismatch: model.py"):
+                capsule.validate_manifest(self.manifest)
+
+    def test_source_map_and_checkout_match_independent_pinned_git_blobs(self):
+        # Read Git object bytes directly, without the capsule's hash/validation helpers.
+        revision = "d9b75bc5d7871717b8ced9309fe52fe79afdbd53"
+        self.assertEqual(self.manifest["source"]["commit"], revision)
+        for entry in self.manifest["source"]["files"]:
+            with self.subTest(path=entry["origin"]):
+                result = subprocess.run(
+                    ["git", "--no-lazy-fetch", "--no-replace-objects", "-C", str(ROOT), "cat-file", "blob",
+                     revision + ":" + entry["origin"]], capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 0, "pinned Git blob unavailable; cannot verify source")
+                digest = hashlib.sha256(result.stdout).hexdigest()
+                self.assertEqual(capsule.SOURCE_SHA256[entry["destination"]], digest)
+                self.assertEqual(entry["origin_sha256"], digest)
+                self.assertEqual(entry["destination_sha256"], digest)
+                self.assertEqual((ROOT / entry["destination"]).read_bytes(), result.stdout)
+
     def test_architecture_disagreement_is_rejected(self):
         for field in ("config", "unique_parameters"):
             with self.subTest(field=field):
@@ -165,6 +202,15 @@ class CapsuleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete artifact"):
             capsule.validate_manifest(self.manifest)
 
+    def test_artifact_records_cannot_smuggle_verification_claims(self):
+        for path in capsule.ARTIFACT_PATHS:
+            with self.subTest(path=path):
+                manifest = copy.deepcopy(self.manifest)
+                manifest["artifacts"][path]["content_verified"] = True
+                manifest["artifacts"][path]["provenance"] = "VERIFIED"
+                with self.assertRaisesRegex(ValueError, "unsupported artifact lineage fields"):
+                    capsule.validate_manifest(manifest)
+
     def test_license_evidence_cannot_be_omitted(self):
         for license_name in ("code", "tokenizer", "checkpoint"):
             with self.subTest(license_name=license_name):
@@ -173,8 +219,37 @@ class CapsuleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "lineage field"):
                     capsule.validate_manifest(manifest)
 
+    def test_verification_scope_is_required_and_cannot_claim_more_evidence(self):
+        del self.manifest["verification_scope"]
+        with self.assertRaisesRegex(ValueError, "lineage field"):
+            capsule.validate_manifest(self.manifest)
+        self.manifest = capsule.load_json(ROOT / "tokenizer/capsule.json")
+        for field in self.manifest["verification_scope"]:
+            for change in ("omit", "upgrade"):
+                with self.subTest(field=field, change=change):
+                    manifest = copy.deepcopy(self.manifest)
+                    if change == "omit":
+                        del manifest["verification_scope"][field]
+                    else:
+                        manifest["verification_scope"][field] = "VERIFIED"
+                    with self.assertRaisesRegex(ValueError, "verification scope"):
+                        capsule.validate_manifest(manifest)
+        for field in ("contents", "provenance"):
+            with self.subTest(external_artifacts=field):
+                manifest = copy.deepcopy(self.manifest)
+                manifest["verification_scope"]["external_artifacts"][field] = "VERIFIED"
+                with self.assertRaisesRegex(ValueError, "verification scope"):
+                    capsule.validate_manifest(manifest)
+
     def test_file_presence_never_upgrades_unknown_lineage(self):
-        with patch.object(Path, "exists", return_value=True):
+        open_file = Path.open
+
+        def source_only_open(path, *args, **kwargs):
+            self.assertIn(path.relative_to(ROOT).as_posix(), capsule.SOURCE_PATHS,
+                          "capsule must not open external artifacts")
+            return open_file(path, *args, **kwargs)
+
+        with patch.object(Path, "exists", return_value=True), patch.object(Path, "open", source_only_open):
             report = capsule.validate_manifest(self.manifest)
         self.assertEqual(report["replay"], "BLOCKED")
         for artifact in report["artifacts"].values():

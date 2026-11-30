@@ -9,7 +9,10 @@ No dataset or weights were downloaded; no model was loaded, trained, or queried.
 
 ## Offline checks
 
-From the repository root, using Python 3.10 or newer and only the standard library:
+From the repository root, using Python 3.10 or newer. The validator uses only the
+standard library; the test suite also requires Git with `--no-lazy-fetch` support
+and the pinned source commit in the local object database. It never fetches
+missing objects.
 
 ```console
 python3 -B tokenizer/capsule.py
@@ -24,14 +27,42 @@ imports `model`, `train`, PyTorch, NumPy, or `tokenizers`; it never writes files
 opens datasets/checkpoints, or accesses the network. Artifact presence is checked
 without reading contents. A present file remains `UNKNOWN` / `PRESENT_UNVERIFIED`.
 These exits describe capsule validation and cannot certify a training run.
+The manifest and CLI report include an enforced `verification_scope`: source
+bytes/static metadata and tokenizer structure are checked; external artifact
+contents are `NOT_CHECKED`, provenance is `UNKNOWN`, historical training is
+`UNVERIFIED`, and numerical replay is `NOT_RUN`. Artifact records accept only
+the declared `status` and `sha256` fields, both `UNKNOWN`; additional claims such
+as `content_verified` or `provenance: VERIFIED` are rejected.
 
 Machine-readable lineage is in [tokenizer/capsule.json](tokenizer/capsule.json);
 [tokenizer/capsule.py](tokenizer/capsule.py) implements the checks. Source-map
 entries preserve origin/destination paths and SHA-256 hashes of the exact Git
 blob bytes at the pinned commit (LF endings). The six source files are unchanged.
 Cross-platform checkouts must preserve those bytes; newline conversion is drift.
-The hashes detect disagreement with this manifest, not independent authorship
-or authenticity. A coordinated change to source and manifest needs review.
+The validator also compares manifest digests to separately pinned hash anchors,
+so changing source and manifest together cannot silently repin the baseline.
+The tests independently read all six blobs with
+`git --no-lazy-fetch --no-replace-objects -C <repo> cat-file blob <commit>:<origin>` and compare
+their bytes/hashes to the checkout, manifest and anchors. Missing Git history is
+a failed independent check, not permission to skip or fetch. The validator can
+still check an archive without Git; that alone does not perform the Git check.
+Git object agreement does not establish authorship or provenance of a training
+run. Changes to the pin, anchors, validator or tests still need independent
+review of the exact candidate digest.
+
+The following source map was independently measured from local Git blobs at
+`d9b75bc5d7871717b8ced9309fe52fe79afdbd53`. Each origin maps to the same
+destination path; origin blob, checkout bytes, manifest and validator anchor
+all have the SHA-256 shown. No remote state was queried for this measurement.
+
+| Origin = destination | SHA-256 |
+|---|---|
+| `model.py` | `87cfd5f1b447b502637775e352259305b3ebd49c64f20ff448aa198196f2279f` |
+| `prepare_data.py` | `265bb4d02bb2d58148740b24964325822754ed420460b6acc9146e876d65674e` |
+| `train.py` | `b4cebe2ee226ff6f2abca48577100eef791365c32dba9f123a635801648a3b1b` |
+| `README.md` | `cebceafcbb01c093453f848da0e371807f54f4b775b8ab09098ed6397eee8181` |
+| `tokenizer/vocab.json` | `5cc82871c38ed4cbb432539cb033253e44a56dfe6d4144854ef686197b1139dd` |
+| `tokenizer/merges.txt` | `66784beb1516ba63b77c502c8902c69cdc5683fda966f822bbd291c0be977c3d` |
 
 ## Architecture and tokenizer lineage
 
@@ -111,6 +142,11 @@ Raw and encoded corpora are also absent. Their absence is recorded separately
 from lineage `UNKNOWN`; filenames and release links are not artifact evidence.
 No checkpoint hash, run log, environment, license, RNG state, or dataset binding
 is available here. No pickle/checkpoint is deserialized by capsule checks.
+Even a present file or a matching content hash alone would not establish its
+dataset revision, license, split membership, producing run, or conversion
+history. Those require separately supplied, reviewable evidence. This capsule
+does not implement external artifact content/provenance verification and cannot
+resolve these missing-artifact review limitations from source alone.
 
 The trainer does not seed RNGs, save RNG states/arguments/data hashes/environment,
 or enforce deterministic kernels. Evaluation and generation consume RNGs used by
@@ -154,30 +190,37 @@ steps is executed by the offline capsule or enabled by setting a manifest value.
 
 ## Review and rollback
 
-This candidate adds only this document, the manifest, its validator, and
+This candidate changes only this document, the manifest, its validator, and
 [offline tests](tests/test_capsule.py). Training/preparation/model code and the
 retained tokenizer bytes are unchanged. Required review input is the exact
 four-file candidate digest plus the pinned six-file source map and measured
-test/CLI exits. Independent review and any future release remain separate;
+test/CLI exits. This capsule revision rejects coordinated source/manifest drift
+and unsupported artifact verification fields, and adds an independent local Git
+blob comparison. It supplies no missing dataset, checkpoint, license or runtime
+evidence. Independent review and any future release remain separate;
 source validation is not installed, deployed, served, or owner-accepted proof.
 Rollback is to abandon the isolated candidate branch; preserve shared files.
 
 ## Measured offline validation
 
 Measured on 2026-11-30 with CPython 3.12.10, MSC v.1943, AMD64, on Windows 11.
-Both `python3` and `python` resolved to that same interpreter. This adds missing
-offline coverage; it does not fix or validate the historical training behavior.
+The exact interpreter is the installed WindowsApps CPython 3.12 executable
+reported by `python3 -B -c "import sys; print(sys.executable); print(sys.version)"`.
+This fixes capsule validation gaps and adds offline coverage; it does not fix or
+validate the historical training behavior.
 
 | Command/control | Measured result |
 |---|---|
-| `python3 -B -m unittest discover -s tests -p test_capsule.py` | Exit 0; 17 tests, 0 failures/errors, 0.468 seconds |
-| `python3 -B tokenizer/capsule.py` | Exit 0; six source files match; 8,192 vocabulary entries; 7,935 merges; seven absent/UNKNOWN artifacts |
-| `python3 -B tokenizer/capsule.py --require-replay` | Native process exit 2; source valid; replay BLOCKED |
-| In-memory replacement of tokenizer validation with a no-op, followed by the invalid-merge refusal test | Seven expected subtest failures; mutant detected; zero files written |
-| AST syntax and local-link checks | Five Python files parsed without training imports/execution; eight local links and the replay-contract anchor resolve |
+| Baseline: `python3 -B -m unittest discover -s tests -p test_capsule.py` | Exit 0; 17 tests, 0 failures/errors, 0.484 seconds |
+| Old validator with new regression controls: same unittest command | Exit 1; 20 tests, eight expected failures, 0.794 seconds: one coordinated source/manifest drift and seven unsupported artifact-claim cases were accepted |
+| Patched validator: same unittest command | Exit 0; 21 tests, 0 failures/errors, 0.717 seconds; includes six independent Git blob comparisons and refusal to open external artifacts despite reported presence |
+| `python3 -B tokenizer/capsule.py` | Exit 0; six pinned sources, 8,192 vocabulary entries, 7,935 merges; all seven artifacts ABSENT/UNKNOWN; explicit verification scope reported |
+| `python3 -B tokenizer/capsule.py --require-replay` | Exit 2; source valid; replay BLOCKED |
+| `git --no-lazy-fetch --no-replace-objects cat-file blob 0000000000000000000000000000000000000000:model.py` | Exit 128; unavailable source object refused |
+| Standard-library AST/local-link check | Exit 0; five Python files parsed without execution, eight local links and the replay-contract anchor resolve |
 
 No dependency installation, dataset retrieval, checkpoint load, training,
 inference, numerical replay, independent review, or release was performed.
-External paper/release references were not fetched. Public source branch identity
-was checked with `git ls-remote --heads` against the named repository; it matched
-the pinned commit. Review must bind these results to the exact candidate bytes.
+External paper/release references and current remote branch identity were not
+fetched. The source pin was verified using the existing local Git object database.
+Review must bind these results to the exact candidate bytes.

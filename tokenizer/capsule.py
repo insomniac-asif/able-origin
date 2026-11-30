@@ -7,16 +7,30 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PATHS = (
-    "model.py", "prepare_data.py", "train.py", "README.md",
-    "tokenizer/vocab.json", "tokenizer/merges.txt",
-)
+# Anchors from the pinned Git blobs, independent of editable manifest claims.
+# Tests compare both these anchors and the manifest to the Git object bytes.
+SOURCE_SHA256 = {
+    "model.py": "87cfd5f1b447b502637775e352259305b3ebd49c64f20ff448aa198196f2279f",
+    "prepare_data.py": "265bb4d02bb2d58148740b24964325822754ed420460b6acc9146e876d65674e",
+    "train.py": "b4cebe2ee226ff6f2abca48577100eef791365c32dba9f123a635801648a3b1b",
+    "README.md": "cebceafcbb01c093453f848da0e371807f54f4b775b8ab09098ed6397eee8181",
+    "tokenizer/vocab.json": "5cc82871c38ed4cbb432539cb033253e44a56dfe6d4144854ef686197b1139dd",
+    "tokenizer/merges.txt": "66784beb1516ba63b77c502c8902c69cdc5683fda966f822bbd291c0be977c3d",
+}
+SOURCE_PATHS = tuple(SOURCE_SHA256)
 ARTIFACT_PATHS = (
     "data/TinyStories-train.txt", "data/TinyStories-valid.txt",
     "data/train.bin", "data/val.bin", "checkpoints/latest.pt",
     "checkpoints/best.pt", "able-origin-fp16.pt",
 )
 UNKNOWN = "UNKNOWN"
+VERIFICATION_SCOPE = {
+    "source": "PINNED_BYTES_AND_STATIC_METADATA",
+    "tokenizer": "VOCAB_AND_MERGE_STRUCTURE_ONLY",
+    "external_artifacts": {"presence": "CHECKED", "contents": "NOT_CHECKED", "provenance": UNKNOWN},
+    "historical_training": "UNVERIFIED",
+    "numerical_replay": "NOT_RUN",
+}
 
 
 def require(condition, message):
@@ -71,6 +85,7 @@ def validate_manifest(manifest, root=ROOT):
         require(type(manifest["schema_version"]) is int and manifest["schema_version"] == 1,
                 "unsupported capsule schema")
         require(manifest["evidence_level"] == "SOURCE_ONLY", "unsupported evidence level")
+        require(manifest["verification_scope"] == VERIFICATION_SCOPE, "unexpected verification scope")
         source = manifest["source"]
         require(source["repository"] == "https://github.com/insomniac-asif/able-origin", "unexpected source")
         require(source["commit"] == "d9b75bc5d7871717b8ced9309fe52fe79afdbd53", "unexpected source revision")
@@ -80,6 +95,8 @@ def validate_manifest(manifest, root=ROOT):
         for entry in entries:
             path = entry["destination"]
             require(entry["origin"] == path, "source map must preserve paths")
+            require(entry["origin_sha256"] == entry["destination_sha256"] == SOURCE_SHA256[path],
+                    f"pinned source digest mismatch: {path}")
             digest = hashlib.sha256((root / path).read_bytes()).hexdigest()
             require(entry["origin_sha256"] == entry["destination_sha256"] == digest,
                     f"source digest mismatch: {path}")
@@ -145,6 +162,7 @@ def validate_manifest(manifest, root=ROOT):
         require(set(artifacts) == set(ARTIFACT_PATHS), "incomplete artifact lineage")
         presence = {}
         for path, artifact in artifacts.items():
+            require(set(artifact) == {"status", "sha256"}, f"unsupported artifact lineage fields: {path}")
             require(artifact["status"] == artifact["sha256"] == UNKNOWN,
                     f"artifact has no verified lineage: {path}")
             # Presence is not provenance. Never open, load, or deserialize these files.
@@ -159,6 +177,7 @@ def validate_manifest(manifest, root=ROOT):
         require(replay["contract"] == "REPRODUCIBILITY.md#fixed-seed-replay-contract", "missing replay contract")
         require(bool(replay["blockers"]), "missing replay blockers")
         return {"evidence_level": "SOURCE_ONLY", "source_files": len(entries),
+                "verification_scope": manifest["verification_scope"],
                 "vocab_size": len(vocab), "merges": merges,
                 "artifacts": {p: {"status": UNKNOWN, "presence": state} for p, state in presence.items()},
                 "replay": "BLOCKED"}
