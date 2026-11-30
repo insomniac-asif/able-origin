@@ -4,6 +4,7 @@ import ast
 import hashlib
 import json
 from pathlib import Path
+import stat
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +55,26 @@ def unique_object(pairs):
 
 def load_json(path):
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+
+
+def artifact_presence(root, relative):
+    """Inspect below the trusted checkout root; never follow links/reparse points."""
+    parts = Path(relative).parts
+    path = root
+    for index, part in enumerate(parts):
+        path = path / part
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return "ABSENT"
+        require(not stat.S_ISLNK(info.st_mode) and not (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ), f"artifact path contains a symlink or reparse point: {relative}")
+        if index < len(parts) - 1:
+            require(stat.S_ISDIR(info.st_mode), f"artifact parent must be a directory: {relative}")
+        else:
+            require(stat.S_ISREG(info.st_mode), f"artifact must be a regular file: {relative}")
+    return "PRESENT_UNVERIFIED"
 
 
 def byte_alphabet():
@@ -130,17 +151,24 @@ def validate_manifest(manifest, root=ROOT):
         config = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "OriginConfig")
         defaults = {node.target.id: ast.literal_eval(node.value) for node in config.body
                     if isinstance(node, ast.AnnAssign)}
+        # Exact types reject bools and integer/float equality coercions.
+        require(all(type(architecture["config"][key]) is type(value) for key, value in defaults.items()),
+                "architecture/config numeric type mismatch")
         require(architecture["config"] == defaults, "architecture/config mismatch")
         c = defaults
         count = c["vocab_size"] * c["d_model"] + c["n_layer"] * (
             4 * c["d_model"] ** 2 + 3 * c["d_model"] * c["d_ff"] + 2 * c["d_model"]
         ) + c["d_model"]
-        require(architecture["unique_parameters"] == count, "parameter count mismatch")
+        require(type(architecture["unique_parameters"]) is int and architecture["unique_parameters"] == count,
+                "parameter count mismatch")
 
         tokenizer = manifest["tokenizer"]
         require_fields(tokenizer, ("algorithm", "vocab_size", "merge_count", "end_token_id",
                                    "training_source", "training_revision", "library_version",
                                    "min_frequency"), "tokenizer")
+        require(all(type(tokenizer[key]) is int for key in
+                    ("vocab_size", "merge_count", "end_token_id", "min_frequency")),
+                "tokenizer numeric fields must be integers, not booleans or floats")
         require(tokenizer["algorithm"] == "ByteLevelBPETokenizer", "unexpected tokenizer algorithm")
         require(tokenizer["training_source"] == "data/TinyStories-train.txt", "unexpected tokenizer training split")
         require(tokenizer["training_revision"] == tokenizer["library_version"] == UNKNOWN,
@@ -202,7 +230,7 @@ def validate_manifest(manifest, root=ROOT):
             require(artifact["status"] == artifact["sha256"] == UNKNOWN,
                     f"artifact has no verified lineage: {path}")
             # Presence is not provenance. Never open, load, or deserialize these files.
-            presence[path] = "PRESENT_UNVERIFIED" if (root / path).exists() else "ABSENT"
+            presence[path] = artifact_presence(root, path)
 
         replay = manifest["replay"]
         require_fields(replay, ("status", "seed", "historical_seed", "dependency_lock", "implementation",

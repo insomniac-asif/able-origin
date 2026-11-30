@@ -6,8 +6,10 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import stat
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -40,7 +42,7 @@ class CapsuleTests(unittest.TestCase):
 
     def test_retained_source_capsule_and_absent_artifacts(self):
         before = set(sys.modules)
-        with patch.object(Path, "exists", return_value=False):
+        with patch.object(Path, "lstat", side_effect=FileNotFoundError):
             report = capsule.validate_manifest(self.manifest)
         self.assertEqual(report["source_files"], 6)
         self.assertEqual((report["vocab_size"], report["merges"]), (8192, 7935))
@@ -211,6 +213,34 @@ class CapsuleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "mismatch"):
                     capsule.validate_manifest(manifest)
 
+    def test_numeric_metadata_requires_exact_json_types_and_cli_exit_one(self):
+        paths = [("schema_version",), ("architecture", "unique_parameters"), ("replay", "seed")]
+        paths += [("architecture", "config", key) for key in self.manifest["architecture"]["config"]]
+        paths += [("tokenizer", key) for key in ("vocab_size", "merge_count", "end_token_id", "min_frequency")]
+        load_json = capsule.load_json
+        for path in paths:
+            original = self.manifest
+            for part in path:
+                original = original[part]
+            wrong_number = float(original) if type(original) is int else int(original)
+            for value in (True, False, str(original), None, wrong_number):
+                with self.subTest(path=path, value=value):
+                    manifest = copy.deepcopy(self.manifest)
+                    target = manifest
+                    for part in path[:-1]:
+                        target = target[part]
+                    target[path[-1]] = value
+                    with self.assertRaises(ValueError):
+                        capsule.validate_manifest(manifest)
+
+                    def mutated_json(json_path):
+                        return manifest if json_path == ROOT / "tokenizer/capsule.json" else load_json(json_path)
+
+                    with patch.object(capsule, "load_json", mutated_json):
+                        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                            self.assertEqual(capsule.main([]), 1)
+                    self.assertFalse(json.loads(stdout.getvalue())["valid"])
+
     def test_invented_dataset_license_checkpoint_or_artifact_lineage_is_rejected(self):
         edits = (
             ("data", "revision", "unverified-revision"),
@@ -237,7 +267,7 @@ class CapsuleTests(unittest.TestCase):
 
     def test_missing_artifact_entry_is_rejected(self):
         del self.manifest["artifacts"]["data/train.bin"]
-        with self.assertRaisesRegex(ValueError, "artifact lineage fields"):
+        with self.assertRaisesRegex(ValueError, "incomplete artifact lineage|artifact lineage fields"):
             capsule.validate_manifest(self.manifest)
 
     def test_artifact_records_cannot_smuggle_verification_claims(self):
@@ -282,16 +312,42 @@ class CapsuleTests(unittest.TestCase):
     def test_file_presence_never_upgrades_unknown_lineage(self):
         open_file = Path.open
 
+        def regular_artifacts(path):
+            mode = stat.S_IFREG if path.relative_to(ROOT).as_posix() in capsule.ARTIFACT_PATHS else stat.S_IFDIR
+            return SimpleNamespace(st_mode=mode, st_file_attributes=0)
+
         def source_only_open(path, *args, **kwargs):
             self.assertIn(path.relative_to(ROOT).as_posix(), capsule.SOURCE_PATHS,
                           "capsule must not open external artifacts")
             return open_file(path, *args, **kwargs)
 
-        with patch.object(Path, "exists", return_value=True), patch.object(Path, "open", source_only_open):
+        with patch.object(Path, "lstat", regular_artifacts), patch.object(Path, "open", source_only_open):
             report = capsule.validate_manifest(self.manifest)
         self.assertEqual(report["replay"], "BLOCKED")
         for artifact in report["artifacts"].values():
             self.assertEqual(artifact, {"status": "UNKNOWN", "presence": "PRESENT_UNVERIFIED"})
+
+    def test_artifact_presence_refuses_nonfiles_and_links_with_cli_exit_one(self):
+        leaf = capsule.ARTIFACT_PATHS[0]
+        cases = [(leaf, mode, 0) for mode in (stat.S_IFDIR, stat.S_IFIFO, stat.S_IFSOCK,
+                                             stat.S_IFCHR, stat.S_IFBLK, stat.S_IFLNK)]
+        cases += [(leaf, stat.S_IFREG, 0x400), ("data", stat.S_IFLNK, 0),
+                  ("data", stat.S_IFDIR, 0x400), ("data", stat.S_IFREG, 0)]
+        for target, mode, attributes in cases:
+            with self.subTest(target=target, mode=mode, attributes=attributes):
+                def nonfile_artifact(path):
+                    if path == ROOT / target:
+                        return SimpleNamespace(st_mode=mode, st_file_attributes=attributes)
+                    if path == ROOT / "data":
+                        return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0)
+                    raise FileNotFoundError(path)
+
+                with patch.object(Path, "lstat", nonfile_artifact):
+                    with self.assertRaisesRegex(ValueError, "artifact"):
+                        capsule.validate_manifest(self.manifest)
+                    with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                        self.assertEqual(capsule.main([]), 1)
+                self.assertFalse(json.loads(stdout.getvalue())["valid"])
 
     def test_replay_metadata_cannot_claim_ready_or_a_historical_seed(self):
         for field, value in (("status", "READY"), ("implementation", "IMPLEMENTED"),

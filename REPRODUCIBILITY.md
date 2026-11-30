@@ -22,10 +22,15 @@ python3 -B tokenizer/capsule.py --require-replay
 
 The first command returns 0 for a consistent source capsule. The last command
 deliberately returns **2**: training replay is **BLOCKED**. Invalid/missing
-metadata, source drift, or an inconsistent tokenizer returns 1. Validation never
+metadata, source drift, an inconsistent tokenizer, or an unsafe artifact path returns 1. Validation never
 imports `model`, `train`, PyTorch, NumPy, or `tokenizers`; it never writes files,
 opens datasets/checkpoints, or accesses the network. Artifact presence is checked
-without reading contents. A present file remains `UNKNOWN` / `PRESENT_UNVERIFIED`.
+without reading contents. Only a regular file is `UNKNOWN` / `PRESENT_UNVERIFIED`.
+Below the trusted, resolved checkout root, each artifact path component is checked
+with `lstat`: symlinks (including dangling links) and all Windows reparse points
+(including junctions) are refused, even in parent directories. A missing component
+is `ABSENT`; a nondirectory parent or directory/device/FIFO/socket leaf is invalid.
+This is a filesystem metadata snapshot, not a locked artifact or content check.
 These exits describe capsule validation and cannot certify a training run.
 The manifest and CLI report include an enforced `verification_scope`: source
 bytes/static metadata and tokenizer structure are checked; external artifact
@@ -39,6 +44,10 @@ fields are rejected. Artifact records accept only `status` and `sha256`, both
 are rejected anywhere in the manifest. License evidence must be nonempty text;
 replay blockers must be a nonempty list of nonempty text, so these fields cannot
 carry nested claim objects.
+Numeric metadata also requires exact JSON types: counts, IDs, schema version and
+seed must be integers; config values must match the pinned defaults' types
+(`dropout` and `rope_base` are floats). Booleans and numerically equal values of
+the wrong type are rejected through the same exit-1 path.
 
 Machine-readable lineage is in [tokenizer/capsule.json](tokenizer/capsule.json);
 [tokenizer/capsule.py](tokenizer/capsule.py) implements the checks. Source-map
@@ -196,17 +205,32 @@ steps is executed by the offline capsule or enabled by setting a manifest value.
 
 ## Review and rollback
 
-This revision changes only this document, the validator, and
-[offline tests](tests/test_capsule.py). The retained manifest,
-training/preparation/model code, and tokenizer bytes are unchanged. Required
-review input is the exact three-file diff and file digests plus the retained
-manifest digest, pinned six-file source map, and measured test/CLI exits. This
-revision rejects unknown fields in every manifest object and nested claim
-objects in evidence text or replay blockers. Regression checks add verification
-and acceptance claims to each of the manifest's 31 objects (62 refusal cases),
-plus three nested-claim cases. The existing independent local Git blob and
-coordinated source/manifest drift checks remain in place. It supplies no missing
-dataset, checkpoint, license or runtime evidence. Independent review by a
+The **full candidate** against public base
+`d9b75bc5d7871717b8ced9309fe52fe79afdbd53` adds four files:
+`REPRODUCIBILITY.md`, `tests/test_capsule.py`, `tokenizer/capsule.json`, and
+`tokenizer/capsule.py`. All four belong in the review diff and digest, including
+the manifest. This fix round against `221d9188ccc47fcdc9b54339bfbb9ce01f122dc0`
+modifies only the document, validator and [offline tests](tests/test_capsule.py).
+The manifest is unchanged **within this round**, with SHA-256
+`564d6cf8bee26f0d29c9cc2e3c8fc076da0588b3e4f5ba9e42c45eadf9aa18ae`;
+it was added by the full candidate. The six mapped source files remain unchanged.
+
+Before committing, obtain the complete review patch with
+`git diff --no-color --no-ext-diff --no-textconv --binary --full-index --no-renames --src-prefix=a/ --dst-prefix=b/ d9b75bc5d7871717b8ced9309fe52fe79afdbd53 --`.
+Hash its raw stdout bytes with SHA-256, without shell text/newline conversion.
+Also supply all four candidate file digests, the pinned six-file source map,
+exact interpreter/argv/exits and the measurements below. A `base...HEAD` diff
+omits uncommitted fixes and cannot bind this working-tree candidate. Recompute
+the diff/digests after any edit; independent acceptance must name the same bytes.
+
+Controls retain 62 added-field and three nested-claim refusal cases, six local
+Git blob comparisons, and coordinated source/manifest drift refusal. This round
+adds 75 numeric-type mutations across all 15 numeric metadata fields and ten
+nonfile/link/reparse cases, checking both validation refusal and CLI exit 1.
+Synthetic regular-file metadata supplies the positive presence case without
+opening artifacts. Symlink/junction/device cases use synthetic `lstat` metadata;
+they do not establish OS-specific link creation behavior. No missing dataset,
+checkpoint, license or runtime evidence is supplied. Independent review by a
 different lane and any future release remain separate;
 source validation is not installed, deployed, served, or owner-accepted proof.
 Rollback is to abandon the isolated candidate branch; preserve shared files.
@@ -214,19 +238,93 @@ Rollback is to abandon the isolated candidate branch; preserve shared files.
 ## Measured offline validation
 
 Measured on 2026-11-30 with CPython 3.12.10, MSC v.1943, AMD64, on Windows 11.
-The exact interpreter is the installed WindowsApps CPython 3.12 executable
-reported by `python3 -B -c "import sys; print(sys.executable); print(sys.version)"`.
+Interpreter identity was measured with
+`python3 -B -c "import sys; print(sys.executable); print(sys.version)"`;
+the WindowsApps CPython executable path is recorded in the review handoff.
 This fixes capsule validation gaps and adds offline coverage; it does not fix or
 validate the historical training behavior.
 
 | Command/control | Measured result |
 |---|---|
-| Baseline at `ec14e4282c98112dddbb6d3f678f5ac11efc5c26`: `python3 -B -m unittest discover -s tests -p test_capsule.py` | Exit 0; 21 tests, 0 failures/errors, 0.908 seconds |
-| Old validator with new regression controls: same unittest command | Exit 1; 23 tests, 41 expected subtest failures, 1.666 seconds: 38 added verification/acceptance fields and three nested claim objects were accepted |
-| Patched validator: same unittest command | Exit 0; 23 tests, 0 failures/errors, 1.316 seconds; includes 62 added-field and three nested-claim refusal cases, six independent Git blob comparisons, and refusal to open external artifacts despite reported presence |
+| Baseline at `221d9188ccc47fcdc9b54339bfbb9ce01f122dc0`: `python3 -B -m unittest discover -s tests -p test_capsule.py` | Exit 0; 23 tests, 0 failures/errors, 1.368 seconds |
+| Frozen `221d918` tests with `ec14e4282c98112dddbb6d3f678f5ac11efc5c26` validator; fixture below | Unittest exit 1; 23 tests, 42 failures, 0 errors: 41 behavioral refusals missing plus one error-message mismatch |
+| Same frozen fixture, only the omission-test regex made compatible; fixture below | Unittest exit 1; 23 tests, 41 failures, 0 errors: 38 added verification/acceptance fields and three nested claim objects accepted; no message mismatch |
+| This round's two new controls against `221d918` validator: `python3 -B -m unittest discover -s tests -p test_capsule.py -k numeric_metadata -k artifact_presence_refuses` before validator edits | Exit 1; 2 tests, 22 behavioral subtest failures, 0 errors, 0.887 seconds: 12 invalid numeric types and ten invalid artifact nodes accepted |
+| Patched validator: `python3 -B -m unittest discover -s tests -p test_capsule.py` | Exit 0; 25 tests, 0 failures/errors, 2.322 seconds; all 85 new refusal cases also check CLI exit 1 |
 | `python3 -B tokenizer/capsule.py` | Exit 0; six pinned sources, 8,192 vocabulary entries, 7,935 merges; all seven artifacts ABSENT/UNKNOWN; explicit verification scope reported |
 | `python3 -B tokenizer/capsule.py --require-replay` | Exit 2; source valid; replay BLOCKED |
 | Standard-library AST/local-link check | Exit 0; five Python files parsed without execution, eight local links and the replay-contract anchor resolve |
+
+### Reconstructing the historical old-red fixture
+
+The earlier 41-failure claim omitted an unrelated changed regex: the old
+validator already rejected a missing artifact entry as `incomplete artifact
+lineage`, whereas the `221d918` test expected `artifact lineage fields`.
+Unmodified tests therefore have **42** failures. Only broadening that one regex
+isolates **41 behavioral failures**; this does not change validator behavior.
+Current tests retain that compatible regex. The historical fixture is frozen to
+Git object bytes, not the evolving checkout tests:
+
+| Fixture input | SHA-256 |
+|---|---|
+| `ec14e428...:tokenizer/capsule.py` | `b64e84186175b95d45635f54f102eb93e32c3935c7de26cf85f36365f827561d` |
+| `221d918...:tests/test_capsule.py` | `0cdc6c2d438f2e748f879c547e266d32bde205effa3b07865ed080e4006a0583` |
+| Those test bytes with the single regex replacement below | `5921fc8dbf98652bd8ad05fddfec64787b17da2ab2b140b05333beb647f1457c` |
+
+Run this Python block from the repository root with `python3 -B -` (PowerShell:
+pipe a single-quoted here-string to that command). It loads only local Git/code
+bytes in memory, substitutes the old validator module into the test namespace,
+and writes no fixture files. Its own exit 0 means the expected red results were
+verified; each inner unittest result has exit 1.
+
+```python
+import hashlib, io, json, subprocess, types, unittest
+from pathlib import Path
+
+root = Path.cwd()
+old = "ec14e4282c98112dddbb6d3f678f5ac11efc5c26"
+reviewed = "221d9188ccc47fcdc9b54339bfbb9ce01f122dc0"
+def blob(revision, path):
+    return subprocess.run(
+        ["git", "--no-lazy-fetch", "--no-replace-objects", "cat-file", "blob", revision + ":" + path],
+        check=True, capture_output=True,
+    ).stdout
+
+validator = blob(old, "tokenizer/capsule.py")
+tests = blob(reviewed, "tests/test_capsule.py")
+for compatible in (False, True):
+    fixture = tests
+    if compatible:
+        needle = b'self.assertRaisesRegex(ValueError, "artifact lineage fields")'
+        assert fixture.count(needle) == 1
+        fixture = fixture.replace(needle, b'self.assertRaisesRegex(ValueError, "incomplete artifact lineage|artifact lineage fields")')
+    validator_module = types.ModuleType("old_capsule")
+    validator_module.__file__ = str(root / "tokenizer/capsule.py")
+    exec(compile(validator, validator_module.__file__, "exec"), validator_module.__dict__)
+    test_module = types.ModuleType("historical_capsule_tests")
+    test_module.__file__ = str(root / "tests/test_capsule.py")
+    exec(compile(fixture, test_module.__file__, "exec"), test_module.__dict__)
+    test_module.capsule = validator_module
+    result = unittest.TextTestRunner(stream=io.StringIO()).run(
+        unittest.defaultTestLoader.loadTestsFromModule(test_module))
+    behavioral = sum("ValueError not raised" in reason for _, reason in result.failures)
+    messages = sum("does not match" in reason for _, reason in result.failures)
+    assert (result.testsRun, len(result.failures), behavioral, messages, len(result.errors)) == (
+        23, 41 if compatible else 42, 41, 0 if compatible else 1, 0)
+    print(json.dumps({"compatible": compatible, "validator_sha256": hashlib.sha256(validator).hexdigest(),
+                      "tests_sha256": hashlib.sha256(fixture).hexdigest(), "tests": result.testsRun,
+                      "failures": len(result.failures), "behavioral": behavioral,
+                      "message_mismatches": messages, "errors": len(result.errors), "unittest_exit": 1}))
+```
+
+To reconstruct this round's 22-failure control after applying the fix, use
+`blob(reviewed, "tokenizer/capsule.py")` as the validator and
+`(root / "tests/test_capsule.py").read_bytes()` as the test fixture, with the same
+in-memory module substitution. Run only the two `CapsuleTests` methods whose
+names contain `numeric_metadata` and `artifact_presence_refuses`, as selected by
+the table's `-k` arguments. Expect two tests, 22 `ValueError not raised` failures
+(12 numeric, ten filesystem-node), zero errors and zero message mismatches.
+All metadata mutations and filesystem nodes in these controls are synthetic.
 
 No dependency installation, dataset retrieval, checkpoint load, training,
 inference, numerical replay, independent review, or release was performed.
