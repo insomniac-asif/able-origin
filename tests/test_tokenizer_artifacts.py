@@ -14,9 +14,29 @@ SPECIAL_TOKENS = {"<|end|>": 0}
 MERGES_HEADER = "#version: 0.2"
 
 
-def validate_tokenizer_artifacts(vocab_path, merges_path):
+def unique_json_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError(f"duplicate JSON key: {key}")
+        value[key] = item
+    return value
+
+
+def load_vocab(vocab_path):
     with vocab_path.open(encoding="utf-8") as vocab_file:
-        vocab = json.load(vocab_file)
+        return json.load(vocab_file, object_pairs_hook=unique_json_object)
+
+
+def byte_alphabet():
+    visible = set(range(33, 127)) | set(range(161, 173)) | set(range(174, 256))
+    return {chr(value) for value in visible} | {
+        chr(256 + offset) for offset in range(BYTE_ALPHABET_SIZE - len(visible))
+    }
+
+
+def validate_tokenizer_artifacts(vocab_path, merges_path):
+    vocab = load_vocab(vocab_path)
 
     if not isinstance(vocab, dict):
         raise ValueError("vocabulary must be a JSON object")
@@ -54,11 +74,25 @@ def validate_tokenizer_artifacts(vocab_path, merges_path):
             f"missing={missing[:5]}, unexpected={unexpected[:5]}"
         )
 
+    first_merge_id = len(SPECIAL_TOKENS) + BYTE_ALPHABET_SIZE
+    base_tokens = {
+        token
+        for token, token_id in vocab.items()
+        if len(SPECIAL_TOKENS) <= token_id < first_merge_id
+    }
+    expected_base_tokens = byte_alphabet()
+    if base_tokens != expected_base_tokens:
+        missing = sorted(expected_base_tokens - base_tokens)
+        unexpected = sorted(base_tokens - expected_base_tokens)
+        raise ValueError(
+            "vocabulary IDs 1..256 must contain the byte alphabet; "
+            f"missing={missing[:5]}, unexpected={unexpected[:5]}"
+        )
+
     merge_lines = merges_path.read_text(encoding="utf-8").splitlines()
     if not merge_lines or merge_lines[0] != MERGES_HEADER:
         raise ValueError(f"merges file must start with {MERGES_HEADER!r}")
 
-    first_merge_id = len(SPECIAL_TOKENS) + BYTE_ALPHABET_SIZE
     expected_merge_count = VOCAB_SIZE - first_merge_id
     entries = merge_lines[1:]
     if len(entries) != expected_merge_count:
@@ -113,7 +147,7 @@ def validate_tokenizer_artifacts(vocab_path, merges_path):
 
 class TokenizerArtifactTests(unittest.TestCase):
     def setUp(self):
-        self.vocab = json.loads(VOCAB_PATH.read_text(encoding="utf-8"))
+        self.vocab = load_vocab(VOCAB_PATH)
         self.merge_lines = MERGES_PATH.read_text(encoding="utf-8").splitlines()
 
     def write_fixture(self, directory, vocab=None, merge_lines=None):
@@ -154,6 +188,19 @@ class TokenizerArtifactTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate vocabulary IDs"):
                 validate_tokenizer_artifacts(*paths)
 
+    def test_duplicate_vocab_key_is_rejected(self):
+        duplicate_key_vocab = VOCAB_PATH.read_text(encoding="utf-8").replace(
+            "{", '{"<|end|>":1,', 1
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            paths = self.write_fixture(directory)
+            paths[0].write_text(duplicate_key_vocab, encoding="utf-8")
+            with self.assertRaisesRegex(
+                ValueError, "duplicate JSON key: <\\|end\\|>"
+            ):
+                validate_tokenizer_artifacts(*paths)
+
     def test_invalid_merge_reference_is_rejected(self):
         merge_lines = self.merge_lines.copy()
         merge_lines[1] = "<missing-merge-reference> e"
@@ -172,6 +219,16 @@ class TokenizerArtifactTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 ValueError, "missing documented special token: <\\|end\\|>"
             ):
+                validate_tokenizer_artifacts(*paths)
+
+    def test_missing_byte_alphabet_symbol_is_rejected(self):
+        vocab = self.vocab.copy()
+        self.assertEqual(vocab.pop("#"), 3)
+        vocab["<not-a-byte-symbol>"] = 3
+
+        with tempfile.TemporaryDirectory() as directory:
+            paths = self.write_fixture(directory, vocab=vocab)
+            with self.assertRaisesRegex(ValueError, "must contain the byte alphabet"):
                 validate_tokenizer_artifacts(*paths)
 
 
