@@ -146,13 +146,19 @@ class AbleOrigin(nn.Module):
 
     @torch.no_grad()
     def generate(self, idx, max_new_tokens=200, temperature=0.8, top_k=50):
+        """Sample tokens with top_k capped at the logits vocabulary width.
+
+        0 and None disable top-k filtering; negative values raise ValueError.
+        """
+        if top_k is not None and top_k < 0:
+            raise ValueError("top_k must be non-negative or None")
         self.eval()
         for _ in range(max_new_tokens):
             ctx = idx[:, -self.cfg.max_seq:]
             logits, _ = self(ctx)
             logits = logits[:, -1, :] / max(temperature, 1e-5)
             if top_k:
-                v, _ = torch.topk(logits, top_k)
+                v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
                 logits[logits < v[:, [-1]]] = -float("inf")
             probs = F.softmax(logits, dim=-1)
             idx = torch.cat([idx, torch.multinomial(probs, 1)], dim=1)
