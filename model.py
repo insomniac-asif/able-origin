@@ -146,15 +146,18 @@ class AbleOrigin(nn.Module):
 
     @torch.no_grad()
     def generate(self, idx, max_new_tokens=200, temperature=0.8, top_k=50):
+        was_training = self.training
         self.eval()
-        for _ in range(max_new_tokens):
-            ctx = idx[:, -self.cfg.max_seq:]
-            logits, _ = self(ctx)
-            logits = logits[:, -1, :] / max(temperature, 1e-5)
-            if top_k:
-                v, _ = torch.topk(logits, top_k)
-                logits[logits < v[:, [-1]]] = -float("inf")
-            probs = F.softmax(logits, dim=-1)
-            idx = torch.cat([idx, torch.multinomial(probs, 1)], dim=1)
-        self.train()
-        return idx
+        try:
+            for _ in range(max_new_tokens):
+                ctx = idx[:, -self.cfg.max_seq:]
+                logits, _ = self(ctx)
+                logits = logits[:, -1, :] / max(temperature, 1e-5)
+                if top_k:
+                    v, _ = torch.topk(logits, top_k)
+                    logits[logits < v[:, [-1]]] = -float("inf")
+                probs = F.softmax(logits, dim=-1)
+                idx = torch.cat([idx, torch.multinomial(probs, 1)], dim=1)
+            return idx
+        finally:
+            self.train(was_training)
