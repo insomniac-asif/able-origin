@@ -107,14 +107,27 @@ class Block(nn.Module):
 class AbleOrigin(nn.Module):
     def __init__(self, cfg: OriginConfig):
         super().__init__()
+        if cfg.n_head <= 0:
+            raise ValueError(f"n_head must be positive (got n_head={cfg.n_head})")
+        if cfg.d_model % cfg.n_head != 0:
+            raise ValueError(
+                "d_model must be divisible by n_head "
+                f"(got d_model={cfg.d_model}, n_head={cfg.n_head})"
+            )
+        head_dim = cfg.d_model // cfg.n_head
+        if head_dim % 2 != 0:
+            raise ValueError(
+                "RoPE head dimension must be even "
+                f"(got head_dim={head_dim}, d_model={cfg.d_model}, n_head={cfg.n_head})"
+            )
         self.cfg = cfg
         self.embed = nn.Embedding(cfg.vocab_size, cfg.d_model)
         self.blocks = nn.ModuleList(Block(cfg) for _ in range(cfg.n_layer))
         self.norm_f = RMSNorm(cfg.d_model)
         self.lm_head = nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)
         self.lm_head.weight = self.embed.weight  # tied
-        cos, sin = build_rope_cache(cfg.max_seq, cfg.d_model // cfg.n_head,
-                                    cfg.rope_base, torch.device("cpu"))
+        cos, sin = build_rope_cache(cfg.max_seq, head_dim, cfg.rope_base,
+                                    torch.device("cpu"))
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
         self.apply(self._init)
