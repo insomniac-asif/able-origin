@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Anchors from the pinned Git blobs, independent of editable manifest claims.
 # Tests compare both these anchors and the manifest to the Git object bytes.
 SOURCE_SHA256 = {
-    "model.py": "87cfd5f1b447b502637775e352259305b3ebd49c64f20ff448aa198196f2279f",
+    "model.py": "56968e3883914847285af3cca5e2243c89e759fd43f492da7c17c9cd6ed28e15",
     "prepare_data.py": "265bb4d02bb2d58148740b24964325822754ed420460b6acc9146e876d65674e",
     "train.py": "b4cebe2ee226ff6f2abca48577100eef791365c32dba9f123a635801648a3b1b",
     "README.md": "cebceafcbb01c093453f848da0e371807f54f4b775b8ab09098ed6397eee8181",
@@ -124,7 +124,7 @@ def validate_manifest(manifest, root=ROOT):
         source = manifest["source"]
         require_fields(source, ("repository", "commit", "files"), "source")
         require(source["repository"] == "https://github.com/insomniac-asif/able-origin", "unexpected source")
-        require(source["commit"] == "d9b75bc5d7871717b8ced9309fe52fe79afdbd53", "unexpected source revision")
+        require(source["commit"] == "f03b227916cc53855afd131d1442553ee80786e8", "unexpected source revision")
         entries = source["files"]
         require(isinstance(entries, list) and len(entries) == len(SOURCE_PATHS), "incomplete source map")
         for entry in entries:

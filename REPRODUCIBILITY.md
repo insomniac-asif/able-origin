@@ -1,7 +1,10 @@
 # Origin reproducibility capsule
 
 This is **source-only evidence**, pinned to public commit
-[`d9b75bc5d7871717b8ced9309fe52fe79afdbd53`](https://github.com/insomniac-asif/able-origin/tree/d9b75bc5d7871717b8ced9309fe52fe79afdbd53).
+[`f03b227916cc53855afd131d1442553ee80786e8`](https://github.com/insomniac-asif/able-origin/tree/f03b227916cc53855afd131d1442553ee80786e8).
+The pin was reissued from
+`d9b75bc5d7871717b8ced9309fe52fe79afdbd53`
+after `model.py` changed on 2026-12-02. See [Reissued pin](#reissued-pin).
 It describes code and tokenizer files in this checkout. It does not reproduce or
 independently verify the README's nine-hour run, loss, throughput, generated
 sample, hardware, token counts, or claim of identical fp16/fp32 generation.
@@ -52,7 +55,8 @@ the wrong type are rejected through the same exit-1 path.
 Machine-readable lineage is in [tokenizer/capsule.json](tokenizer/capsule.json);
 [tokenizer/capsule.py](tokenizer/capsule.py) implements the checks. Source-map
 entries preserve origin/destination paths and SHA-256 hashes of the exact Git
-blob bytes at the pinned commit (LF endings). The six source files are unchanged.
+blob bytes at the pinned commit (LF endings). Five of the six source
+files are unchanged since the first pin; only `model.py` differs.
 Cross-platform checkouts must preserve those bytes; newline conversion is drift.
 The validator also compares manifest digests to separately pinned hash anchors,
 so changing source and manifest together cannot silently repin the baseline.
@@ -66,13 +70,13 @@ run. Changes to the pin, anchors, validator or tests still need independent
 review of the exact candidate digest.
 
 The following source map was independently measured from local Git blobs at
-`d9b75bc5d7871717b8ced9309fe52fe79afdbd53`. Each origin maps to the same
+`f03b227916cc53855afd131d1442553ee80786e8`. Each origin maps to the same
 destination path; origin blob, checkout bytes, manifest and validator anchor
 all have the SHA-256 shown. No remote state was queried for this measurement.
 
 | Origin = destination | SHA-256 |
 |---|---|
-| `model.py` | `87cfd5f1b447b502637775e352259305b3ebd49c64f20ff448aa198196f2279f` |
+| `model.py` | `56968e3883914847285af3cca5e2243c89e759fd43f492da7c17c9cd6ed28e15` |
 | `prepare_data.py` | `265bb4d02bb2d58148740b24964325822754ed420460b6acc9146e876d65674e` |
 | `train.py` | `b4cebe2ee226ff6f2abca48577100eef791365c32dba9f123a635801648a3b1b` |
 | `README.md` | `cebceafcbb01c093453f848da0e371807f54f4b775b8ab09098ed6397eee8181` |
@@ -202,6 +206,28 @@ steps is executed by the offline capsule or enabled by setting a manifest value.
    before comparison if bitwise equality is unavailable. Changing hardware,
    kernels, software or fp16/fp32 conversion requires new evidence. Offline
    metadata checks cannot establish numerical replay or the historical result.
+
+## Reissued pin
+
+| | First pin | Reissued pin |
+|---|---|---|
+| Commit | `d9b75bc5d7871717b8ced9309fe52fe79afdbd53` | `f03b227916cc53855afd131d1442553ee80786e8` |
+| `model.py` SHA-256 | `87cfd5f1b447b502637775e352259305b3ebd49c64f20ff448aa198196f2279f` | `56968e3883914847285af3cca5e2243c89e759fd43f492da7c17c9cd6ed28e15` |
+
+Two commits between the pins changed `model.py`:
+
+- `daf5f27` caps `top_k` at the vocabulary size and refuses negative values.
+- `f03b227` refuses attention shapes that cannot work before any tensor is made.
+
+From those commits until this reissue the validator exited 1 with
+`source digest mismatch: model.py`, as it should for a changed file. The `v1.0`
+tag points to `dda9d64`, an earlier commit with the same `model.py` as the first
+pin. The reissue does not claim that the v1.0 weights were trained, loaded or
+tested with the newer file.
+
+The section below and the measurements dated 2026-11-30 describe the first pin.
+Run the historical fixture from a checkout of `9c5e855`, the commit that
+published it.
 
 ## Review and rollback
 

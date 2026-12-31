@@ -187,7 +187,7 @@ class CapsuleTests(unittest.TestCase):
 
     def test_source_map_and_checkout_match_independent_pinned_git_blobs(self):
         # Read Git object bytes directly, without the capsule's hash/validation helpers.
-        revision = "d9b75bc5d7871717b8ced9309fe52fe79afdbd53"
+        revision = "f03b227916cc53855afd131d1442553ee80786e8"
         self.assertEqual(self.manifest["source"]["commit"], revision)
         for entry in self.manifest["source"]["files"]:
             with self.subTest(path=entry["origin"]):
